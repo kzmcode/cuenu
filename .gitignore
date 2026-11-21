@@ -43,3 +43,6 @@ Thumbs.db
 
 # ---- 開発用メモ（要件定義・並列開発のホワイトボード等。公開しない） ----
 ref/
+
+# ---- Claude Code の個人用メモ ----
+CLAUDE.local.md
