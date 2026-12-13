@@ -4,3 +4,17 @@ updates:
     directory: /
     schedule:
       interval: monthly
+
+  # pnpm workspace (pnpm-lock.yaml at the repo root)
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  # Tauri desktop app
+  - package-ecosystem: cargo
+    directory: /apps/desktop/src-tauri
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
