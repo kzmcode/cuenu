@@ -46,3 +46,13 @@ ref/
 
 # ---- Claude Code の個人用メモ ----
 CLAUDE.local.md
+
+# ポートフォリオ・X 投稿用の素材（Git 管理しない）
+portfolio/
+x/
+
+# note 記事の下書きと画像（Git 管理しない）
+note/
+
+# SNS 投稿の下書き（Git 管理しない）
+post/
