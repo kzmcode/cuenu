@@ -1,5 +1,6 @@
 // Cron Triggers の定期処理。1 回の実行は小バッチに限定し、残りは次回に回す。
 import { AiError } from './ai/client';
+import { generateDeadlineReminder } from './ai/deadlines';
 import { evaluateFeedback } from './ai/feedback';
 import { refreshMemory } from './ai/memory';
 import { generatePosts } from './ai/posts';
@@ -21,6 +22,7 @@ export interface CronReport {
   memory: number;
   posted: string[];
   postReason: string | null;
+  deadlineReason: string | null;
   notified: number;
   errors: string[];
 }
@@ -29,7 +31,7 @@ const LOCK_MS = 10 * 60_000;
 const SYNC_OPS_RETENTION_DAYS = 180;
 
 export async function runCron(ctx: Ctx): Promise<CronReport> {
-  const report: CronReport = { scanned: 0, tagged: 0, embedded: 0, feedback: 0, memory: 0, posted: [], postReason: null, notified: 0, errors: [] };
+  const report: CronReport = { scanned: 0, tagged: 0, embedded: 0, feedback: 0, memory: 0, posted: [], postReason: null, deadlineReason: null, notified: 0, errors: [] };
   const owner = crypto.randomUUID();
   if (!(await acquireLock(ctx.db, 'cron', owner, ctx.now(), LOCK_MS))) return { ...report, skipped: 'locked' };
   try {
@@ -57,8 +59,12 @@ export async function runCron(ctx: Ctx): Promise<CronReport> {
           report.errors.push(`memory: ${e.message}`);
           await recordAiError(ctx.db, `memory: ${e.message}`);
         }
+        // 締め切りが近い用事のリマインドを先に（時期を逃すと意味がないため）
+        const d = await generateDeadlineReminder(ctx, ai, settings);
+        report.posted.push(...d.posted);
+        report.deadlineReason = d.reason;
         const r = await generatePosts(ctx, ai, settings);
-        report.posted = r.posted;
+        report.posted.push(...r.posted);
         report.postReason = r.reason;
         // AI の処理が最後まで成功したら、前回までのエラー表示を消す
         if (report.errors.length === 0) await clearAiError(ctx.db);

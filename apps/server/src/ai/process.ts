@@ -4,7 +4,8 @@ import { BUMP_SEQ, SEQ_VALUE, getState, setState, setStateStmt, stmt, type Stmt 
 import { quantize, tagVocabulary } from '../embeddings';
 import { doneStmt, dueJobs, enqueueStmt, failStmt, type JobRow } from '../jobs';
 import type { MemoRow } from '../memos';
-import { sha256Hex } from '../util';
+import { getSettings } from '../settings';
+import { addDays, localDay, sha256Hex } from '../util';
 import { AiError, generateJson, type AiClient } from './client';
 import { DATA_RULE, memoTag } from './prompt';
 import { canonicalizeTags, normalizeEmoji } from './tags';
@@ -79,8 +80,10 @@ const TAG_SCHEMA = {
           id: { type: 'STRING' },
           tags: { type: 'ARRAY', items: { type: 'STRING' } },
           emoji: { type: 'STRING' },
+          due: { type: 'STRING' },
+          task: { type: 'STRING' },
         },
-        required: ['id', 'tags', 'emoji'],
+        required: ['id', 'tags', 'emoji', 'due', 'task'],
       },
     },
   },
@@ -108,9 +111,10 @@ export async function runTagJobs(ctx: Ctx, ai: AiClient, limit: number): Promise
   }
   if (live.length) {
     const vocab = await tagVocabulary(ctx.db);
-    let items: { id: string; tags: unknown; emoji?: unknown }[];
+    const { timezone } = await getSettings(ctx.db);
+    let items: TagItem[];
     try {
-      const r = await generateJson<{ items?: { id: string; tags: unknown; emoji?: unknown }[] }>(ai, {
+      const r = await generateJson<{ items?: TagItem[] }>(ai, {
         system: [
           'あなたは個人用メモに検索用の短いタグを付ける分類器です。',
           DATA_RULE,
@@ -118,12 +122,15 @@ export async function runTagJobs(ctx: Ctx, ai: AiClient, limit: number): Promise
           '既存タグに同じ意味のものがあれば必ずその表記を使い、新しい表記揺れを作らないでください。',
           '内容が薄いメモはタグを空にしてかまいません。',
           'あわせて、メモの内容や気持ちを表す絵文字を1つだけ emoji に入れます（例: 📝 💡 ✉️ ☕ 🛠️ 📚 🧪 👍 😮‍💨 🗓️）。',
-          '絵文字以外の文字・複数の絵文字は入れないでください。ふさわしいものが無ければ 📝。出力は指定 JSON のみ。',
+          '絵文字以外の文字・複数の絵文字は入れないでください。ふさわしいものが無ければ 📝。',
+          'メモに提出・申込・支払い・準備などの締め切り（期日）がはっきり書かれていれば、due にその日付を YYYY-MM-DD で、task に何の締め切りかを 20 字程度の名詞句で入れます。',
+          '「金曜まで」「来週末」などの相対表現は、そのメモの written（書いた日）から解釈します。日付が特定できない・期日ではない（単なる予定の日時など）場合は due と task を空文字にします。',
+          '出力は指定 JSON のみ。',
         ].join('\n'),
         user: [
           `既存タグ: ${vocab.length ? vocab.join(', ') : '(なし)'}`,
           '',
-          ...live.map(({ memo }) => memoTag({ id: memo.id }, memo.body, 1500)),
+          ...live.map(({ memo }) => memoTag({ id: memo.id, written: localDay(new Date(memo.created_at), timezone) }, memo.body, 1500)),
         ].join('\n'),
         schema: TAG_SCHEMA,
         temperature: 0.1,
@@ -152,12 +159,57 @@ export async function runTagJobs(ctx: Ctx, ai: AiClient, limit: number): Promise
           memo.version,
           memo.version,
         ),
+        // 応答に含まれなかったメモは、既存の締め切りを消さない
+        ...(item ? [deadlineStmt(memo, parseDeadline(item, localDay(new Date(memo.created_at), timezone)), nowIso)] : []),
         doneStmt(job, nowIso),
       );
     }
   }
   await ctx.db.batch(writes);
   return live.length;
+}
+
+interface TagItem {
+  id: string;
+  tags: unknown;
+  emoji?: unknown;
+  due?: unknown;
+  task?: unknown;
+}
+
+/** 締め切りとして妥当なものだけ受け付ける（書いた日の前日〜2 年後） */
+export function parseDeadline(item: Pick<TagItem, 'due' | 'task'> | undefined, writtenDay: string): { due: string; task: string } | null {
+  const due = typeof item?.due === 'string' ? item.due.trim() : '';
+  const task = typeof item?.task === 'string' ? item.task.trim().slice(0, 60) : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(due) || Number.isNaN(Date.parse(due + 'T00:00:00Z')) || task === '') return null;
+  if (due < addDays(writtenDay, -1) || due > addDays(writtenDay, 730)) return null;
+  return { due, task };
+}
+
+/** 本文版が解析時と同じときだけ締め切りを保存・削除する。期日が変わったらリマインドをやり直す */
+function deadlineStmt(memo: MemoRow, d: { due: string; task: string } | null, nowIso: string): Stmt {
+  if (!d) {
+    return stmt(
+      `DELETE FROM memo_deadlines WHERE memo_id = ? AND EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ?)`,
+      memo.id,
+      memo.id,
+      memo.version,
+    );
+  }
+  return stmt(
+    `INSERT INTO memo_deadlines (memo_id, version, due_day, task, reminded_at, updated_at)
+     SELECT ?, ?, ?, ?, NULL, ? WHERE EXISTS (SELECT 1 FROM memos WHERE id = ? AND version = ? AND deleted_at IS NULL)
+     ON CONFLICT(memo_id) DO UPDATE SET version = excluded.version, task = excluded.task, updated_at = excluded.updated_at,
+       reminded_at = CASE WHEN memo_deadlines.due_day = excluded.due_day THEN memo_deadlines.reminded_at ELSE NULL END,
+       due_day = excluded.due_day`,
+    memo.id,
+    memo.version,
+    d.due,
+    d.task,
+    nowIso,
+    memo.id,
+    memo.version,
+  );
 }
 
 function embedText(m: Pick<MemoRow, 'body'>): string {

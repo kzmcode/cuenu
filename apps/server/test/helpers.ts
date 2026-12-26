@@ -91,3 +91,17 @@ export function req(path: string, init: RequestInit & { token?: string; json?: u
   }
   return new Request(`https://cuenu.example.com${path}`, { ...init, headers, body });
 }
+
+/**
+ * 提案の組み合わせ相手になる過去メモを直接入れる（同期の「新しい入力」に数えない）。
+ * server_seq を負にして、差分スキャン・提案生成のカーソルに影響させない
+ */
+export function seedPastMemo(ctx: TestCtx, id: string, body: string, createdAt = '2026-10-01T01:00:00.000Z'): void {
+  const seq = -(((ctx.db.raw.prepare(`SELECT COUNT(*) AS n FROM memos WHERE server_seq < 0`).get() as { n: number }).n) + 1);
+  ctx.db.raw
+    .prepare(
+      `INSERT INTO memos (id, parent_id, author, body, created_at, updated_at, version, tags, tags_version, server_seq)
+       VALUES (?, NULL, 'user', ?, ?, ?, 1, '[]', 1, ?)`,
+    )
+    .run(id, body, createdAt, createdAt, seq);
+}

@@ -6,7 +6,7 @@ import { runCron } from '../src/cron';
 import { getSettings } from '../src/settings';
 import { push } from '../src/sync';
 import { addDays, weekStart } from '../src/util';
-import { MockAi, makeCtx, type TestCtx } from './helpers';
+import { MockAi, makeCtx, type TestCtx, seedPastMemo } from './helpers';
 
 let n = 0;
 const memo = (id: string, body: string, createdAt: string, version = 1): SyncMemoPayload => ({
@@ -145,6 +145,7 @@ describe('長期記憶（週・月の要約）', () => {
 
     // 不正な JSON（bad_response）でも定期処理の提案生成までは進む
     ai.handler = (o) => (kindOf(o) === 'summary' ? '{"summary": "途中で切れ' : base(o));
+    seedPastMemo(ctx, 'past1', '組み合わせ相手の過去メモ');
     await pushOne(ctx, up(memo('new', '今日の新しいメモ', jst('2026-11-04', '11')), 0));
     const r = await runCron(ctx);
     expect(r.errors.some((e) => e.startsWith('memory:'))).toBe(true);

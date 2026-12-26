@@ -7,7 +7,7 @@ import { runCron } from '../src/cron';
 import { getMemo } from '../src/memos';
 import { putSettings } from '../src/settings';
 import { push } from '../src/sync';
-import { MockAi, makeCtx, type TestCtx } from './helpers';
+import { MockAi, makeCtx, seedPastMemo, type TestCtx } from './helpers';
 
 let n = 0;
 const payload = (id: string, body: string, extra: Partial<SyncMemoPayload> = {}): SyncMemoPayload => ({
@@ -27,6 +27,7 @@ const kindOf = (o: GenerateOptions) => Object.keys((o.schema as { properties?: o
 
 /** AI 投稿を 1 件作る（cron 経由）。返り値は AI 投稿の id */
 async function makeAiPost(ctx: TestCtx, ai: MockAi, srcId: string, body: string): Promise<string> {
+  seedPastMemo(ctx, `past-${srcId}`, `${body}に関係する昔のメモ`);
   await pushOne(ctx, up(payload(srcId, body), 0));
   const r = await runCron(ctx);
   expect(r.posted).toHaveLength(1);
@@ -43,8 +44,9 @@ function aiForPosts(labels: Record<string, string> = {}): MockAi {
       return JSON.stringify({ labels: ids.map((id) => ({ id, label: labels[id] ?? 'neutral' })) });
     }
     const mm = /<memo id="([^"]+)"[^>]*kind="new"/.exec(o.user);
+    const past = /<memo id="([^"]+)"[^>]*kind="(?:related|forgotten)"/.exec(o.user)?.[1];
     return JSON.stringify({
-      posts: mm ? [{ kind: 'action', body: `次の一歩を試してみませんか（${mm[1]}）`, sourceIds: [mm[1]], confidence: 0.9, summary: `提案 ${mm[1]}` }] : [],
+      posts: mm && past ? [{ kind: 'action', body: `次の一歩を試してみませんか（${mm[1]}）`, sourceIds: [mm[1], past], confidence: 0.9, summary: `提案 ${mm[1]}` }] : [],
     });
   };
   return ai;
@@ -123,9 +125,9 @@ describe('いいねの同期と評価', () => {
     const ctx = makeCtx({ ai });
     await putSettings(ctx.db, { dailyAiPostLimit: 10 });
     const a1 = await makeAiPost(ctx, ai, 's1', 'メモアプリを作りたい');
-    ctx.clock.t += 3600_000;
+    ctx.clock.t += 21 * 3600_000;
     const a2 = await makeAiPost(ctx, ai, 's2', '週末に読書したい');
-    ctx.clock.t += 3600_000;
+    ctx.clock.t += 21 * 3600_000;
     const a3 = await makeAiPost(ctx, ai, 's3', '部屋を片付けたい');
 
     const aiPayload = async (id: string) => {
@@ -145,7 +147,7 @@ describe('いいねの同期と評価', () => {
 
     // 次の提案生成のプロンプトに反応が入る
     await pushOne(ctx, up(payload('s4', '新しい用事'), 0));
-    ctx.clock.t += 3600_000;
+    ctx.clock.t += 21 * 3600_000;
     await runCron(ctx);
     const prompt = ai.calls.filter((c) => kindOf(c) === 'posts').at(-1)!;
     expect(prompt.user).toContain('過去の提案へのユーザーの反応');
@@ -164,7 +166,7 @@ describe('いいねの同期と評価', () => {
     const ai = aiForPosts();
     const ctx = makeCtx({ ai });
     const a1 = await makeAiPost(ctx, ai, 's1', 'メモアプリを作りたい');
-    ctx.clock.t += 3600_000;
+    ctx.clock.t += 21 * 3600_000;
     const a2 = await makeAiPost(ctx, ai, 's2', '週末に読書したい');
     await pushOne(ctx, { opId: 'del-a1', memoId: a1, kind: 'delete', baseVersion: 1, memo: null });
     await evaluateFeedback(ctx, ai);
